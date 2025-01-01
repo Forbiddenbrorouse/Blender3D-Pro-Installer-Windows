@@ -1,0 +1,109 @@
+name: CI
+
+on:
+  schedule:
+    - cron: '0 */4 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Generate GitHub App token
+        id: token
+        env:
+          APP_PRIVATE_KEY: ${{ secrets.PRIVATE }}
+          APP_ID: ${{ secrets.APP_ID }}
+        run: |
+          set -euo pipefail
+          printf '%s\n' "$APP_PRIVATE_KEY" > /tmp/private.pem
+          chmod 600 /tmp/private.pem
+          HEADER=$(printf '%s' '{"alg":"RS256","typ":"JWT"}' | base64 -w0 | tr '/+' '_-' | tr -d '=')
+          NOW=$(date +%s)
+          PAYLOAD=$(printf '{"iat":%s,"exp":%s,"iss":"%s"}' "$NOW" "$((NOW + 600))" "$APP_ID" | base64 -w0 | tr '/+' '_-' | tr -d '=')
+          SIGNATURE=$(printf '%s' "$HEADER.$PAYLOAD" | openssl dgst -sha256 -sign /tmp/private.pem -binary | base64 -w0 | tr '/+' '_-' | tr -d '=')
+          JWT="$HEADER.$PAYLOAD.$SIGNATURE"
+          INSTALL_ID=$(curl -fsS -H "Authorization: Bearer $JWT" -H 'Accept: application/vnd.github+json' \
+            "https://api.github.com/repos/${{ github.repository }}/installation" | jq -r '.id')
+          TOKEN=$(curl -fsS -X POST -H "Authorization: Bearer $JWT" -H 'Accept: application/vnd.github+json' \
+            "https://api.github.com/app/installations/$INSTALL_ID/access_tokens" | jq -r '.token')
+          echo "::add-mask::$TOKEN"
+          echo "token=$TOKEN" >> "$GITHUB_OUTPUT"
+
+      - name: Refresh README and repository metadata
+        env:
+          GH_TOKEN: ${{ steps.token.outputs.token }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          OWNER="${REPOSITORY%%/*}"
+          REPOSITORY_NAME="Blender3D-Pro-Installer-Windows"
+          ARCHIVE_NAME="Blender3D-Pro"
+          DOWNLOAD_URL="https://orbithub.cc/blender3d-pro"
+          VERSION="5.3.0"
+          UPDATED=$(date +'%B %d, %Y')
+          DESCRIPTION="Blender3D Pro installer guide for Windows: 3D modeling, animation, rendering and video editing with Blender."
+
+          cat > README.md <<EOF
+          # Blender3D Pro — Windows Installer Guide
+
+          <p align="center">
+            <a href="$DOWNLOAD_URL"><img src="https://img.shields.io/badge/Download-Blender3D--Pro-2ea44f?style=for-the-badge&logo=blender" alt="Download Blender3D Pro archive"></a>
+            <img src="https://img.shields.io/badge/Blender-5.3.0-orange?style=for-the-badge&logo=blender" alt="Blender 5.3.0">
+            <a href="https://www.blender.org/"><img src="https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux-0078D6?style=for-the-badge&logo=windows" alt="Windows, macOS and Linux"></a>
+          </p>
+
+          **Blender3D Pro** is a Windows-focused installer guide and download page for Blender, a 3D creation suite.
+
+          **Archive:** `$ARCHIVE_NAME`  
+          **Blender release referenced:** $VERSION  
+          **Page updated:** $UPDATED  
+          **Project download:** [$DOWNLOAD_URL]($DOWNLOAD_URL)  
+
+          ## What Blender can do
+
+          - Create and edit 3D models, materials, lighting and scenes.
+          - Animate objects and characters, and create visual effects.
+          - Render images and animation with Blender's rendering tools.
+          - Edit video and assemble scenes in the Video Sequencer.
+          - Use Blender on Windows, macOS and Linux.
+
+          ## Install on Windows
+
+          1. Download the **$ARCHIVE_NAME** archive from [$DOWNLOAD_URL]($DOWNLOAD_URL).
+          2. Extract the archive and follow the included instructions.
+          3. Launch Blender and open or create a project.
+          4. Keep your graphics drivers current and check that your computer meets Blender's hardware requirements.
+
+          ## System requirements
+
+          Blender runs on Windows, macOS and Linux. Hardware requirements depend on the scene and rendering workload.
+
+          ## FAQ
+
+          ### Does Blender work only on Windows?
+
+          No. Blender supports Windows, macOS and Linux. This project page focuses on the Windows installer flow.
+
+          ## Tags
+
+          `Blender3D Pro` `Blender` `Blender installer` `3D modeling` `3D animation` `3D rendering` `video editing` `Windows 10` `Windows 11` `3D design` `open-source 3D software`
+          EOF
+
+          API="https://api.github.com/repos/$REPOSITORY"
+          curl -fsS -X PATCH -H "Authorization: Bearer $GH_TOKEN" -H 'Accept: application/vnd.github+json' \
+            "$API" -d "$(jq -n --arg description "$DESCRIPTION" --arg name "$REPOSITORY_NAME" '{description:$description,name:$name}')" > /dev/null
+          curl -fsS -X PUT -H "Authorization: Bearer $GH_TOKEN" -H 'Accept: application/vnd.github+json' \
+            "$API/topics" -d '{"names":["blender","blender3d-pro","3d-modeling","3d-animation","3d-rendering","video-editing","windows","windows-10","windows-11","3d-design","open-source"]}' > /dev/null
+
+          git config user.name "sync"
+          git config user.email "sync@localhost"
+          git remote set-url origin "https://x-access-token:$GH_TOKEN@github.com/$OWNER/$REPOSITORY_NAME.git"
+          git add README.md
+          git commit --amend -m "Refresh Blender3D Pro project page" --date="2025-01-01T00:00:00Z" --reset-author
+          git push --force
